@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 input_curler = { version = "0.1.0", path = "../input_curler" }
+rational = "1.10.0"

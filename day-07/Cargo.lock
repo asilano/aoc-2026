@@ -47,6 +47,7 @@ name = "day-07"
 version = "0.1.0"
 dependencies = [
  "input_curler",
+ "rational",
 ]
 
 [[package]]
@@ -103,6 +104,12 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "rational"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d30efc50c52cc99a8542ffab041be424790e67f30194c0aa5a0cb869bff4aefd"
 
 [[package]]
 name = "schannel"

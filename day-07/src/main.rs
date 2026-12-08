@@ -1,11 +1,11 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt::Debug,
-    thread::sleep,
-    time::Duration,
+    ops::{Add, Mul, Sub},
 };
 
 use input_curler::input_for;
+use rational::Rational;
 
 const SAMPLE: &str = "A is at 10606,13707
 B is +17,-161 from A
@@ -16,99 +16,84 @@ SHOVEL is between F and C
 F is at 9960,13817
 D is between E and B";
 
-trait Determinable: Debug {
-    fn determine(&self, known: &HashMap<String, (i32, i32)>) -> (i32, i32);
+#[derive(Debug, Copy, Clone, PartialEq)]
+struct Point {
+    pub x: Rational,
+    pub y: Rational,
 }
-
-#[derive(Debug)]
-struct Exact {
-    exact: (i32, i32),
-}
-impl Determinable for Exact {
-    fn determine(&self, _known: &HashMap<String, (i32, i32)>) -> (i32, i32) {
-        self.exact
+impl Point {
+    fn zero() -> Self {
+        Self {
+            x: Rational::zero(),
+            y: Rational::zero(),
+        }
     }
 }
-
-#[derive(Debug)]
-struct Offset {
-    origin: String,
-    offset: (i32, i32),
-}
-impl Determinable for Offset {
-    fn determine(&self, known: &HashMap<String, (i32, i32)>) -> (i32, i32) {
-        let origin_pt = known.get(&self.origin).expect("origin not calculated");
-        (origin_pt.0 + self.offset.0, origin_pt.1 + self.offset.1)
+impl Add for Point {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
     }
 }
-
-#[derive(Debug)]
-struct Between {
-    left: String,
-    right: String,
-}
-impl Determinable for Between {
-    fn determine(&self, known: &HashMap<String, (i32, i32)>) -> (i32, i32) {
-        let (left_x, left_y) = known.get(&self.left).expect("left not calculated");
-        let (right_x, right_y) = known.get(&self.right).expect("right not calculated");
-
-        ((left_x + right_x) / 2, (left_y + right_y) / 2)
+impl Sub for Point {
+    type Output = Self;
+    fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+        }
     }
 }
-
-type Calculations = HashMap<String, Box<dyn Determinable + 'static>>;
-type Dependencies = HashMap<String, HashSet<String>>;
+impl Mul<Rational> for Point {
+    type Output = Self;
+    fn mul(self, other: Rational) -> Self {
+        Self {
+            x: self.x * other,
+            y: self.y * other,
+        }
+    }
+}
+type Calculations = Vec<(HashMap<String, Rational>, Point)>;
 
 fn main() {
     let data = input_for(7).unwrap();
 
-    let sample_one = part_one(SAMPLE, "SHOVEL");
-    println!("Sample one: {:?}", sample_one);
-    let answer_one = part_one(&data, "SHOVEL");
-    println!("Answer one: {:?}", answer_one);
-    let answer_two = part_one(&data, "X");
-    println!("Answer two: {:?}", answer_two);
+    let mut sample_matrix = build_matrix(SAMPLE);
+    to_row_echelon(&mut sample_matrix);
+    let solved = back_solve(&sample_matrix);
+    let shovel = solved.get("SHOVEL").unwrap();
+    println!(
+        "Sample SHOVEL at: {},{}",
+        shovel.x.numerator(),
+        shovel.y.numerator()
+    );
+
+    let mut data_matrix = build_matrix(&data);
+    println!("Built matrix");
+    to_row_echelon(&mut data_matrix);
+    println!("Converted to row echelon");
+    let solved = back_solve(&data_matrix);
+    let shovel = solved.get("SHOVEL").unwrap();
+    println!(
+        "Answer SHOVEL at: {},{}",
+        shovel.x.numerator(),
+        shovel.y.numerator()
+    );
+    let x_mark = solved.get("X").unwrap();
+    println!(
+        "Answer X at: {},{}",
+        x_mark.x.numerator(),
+        x_mark.y.numerator()
+    );
 }
 
-fn part_one(input: &str, target: &str) -> (i32, i32) {
-    let (calculations, dependencies) = build_calculations(input);
-    let mut interesting = interesting_nodes(&dependencies, target.to_string());
-    let mut known: HashMap<String, (i32, i32)> = HashMap::new();
-
-    while !interesting.is_empty() {
-        let solvable: HashSet<String> = interesting
-            .iter()
-            .filter(|node| {
-                dependencies
-                    .get(*node)
-                    .unwrap_or(&HashSet::new())
-                    .iter()
-                    .all(|dep| known.contains_key(dep))
-            })
-            .cloned()
-            .collect();
-
-        for node in solvable.iter() {
-            let coords = calculations
-                .get(node)
-                .unwrap_or_else(|| panic!("No calculation for {}", node))
-                .determine(&known);
-            known.insert(node.clone(), coords);
-
-            interesting.remove(node);
-        }
-    }
-
-    *known.get(target).unwrap()
-}
-
-fn build_calculations(input: &str) -> (Calculations, Dependencies) {
-    input.lines().fold(
-        (
-            HashMap::<String, Box<dyn Determinable>>::new(),
-            HashMap::<String, HashSet<String>>::new(),
-        ),
-        |(mut calc, mut dep), line| {
+fn build_matrix(input: &str) -> Calculations {
+    input
+        .lines()
+        .map(|line| {
             let (target, rest) = line.split_once(' ').expect("Malformed line");
             let (_is, rest) = rest.split_once(' ').expect("No is");
 
@@ -116,13 +101,13 @@ fn build_calculations(input: &str) -> (Calculations, Dependencies) {
                 let (_at, coords) = rest.split_once(' ').expect("at malformed");
                 let (x, y) = coords.split_once(',').expect("Coords malformed");
 
-                calc.insert(
-                    target.to_string(),
-                    Box::new(Exact {
-                        exact: (x.parse().unwrap(), y.parse().unwrap()),
-                    }),
-                );
-                dep.insert(target.to_string(), HashSet::new());
+                (
+                    HashMap::from([(target.to_string(), Rational::one())]),
+                    Point {
+                        x: Rational::from(x.parse::<i32>().unwrap()),
+                        y: Rational::from(y.parse::<i32>().unwrap()),
+                    },
+                )
             } else if rest[0..7] == *"between" {
                 let (_between, rest) = rest.split_once(' ').expect("between malformed");
                 let (l, rest) = rest.split_once(' ').expect("left malformed");
@@ -130,47 +115,123 @@ fn build_calculations(input: &str) -> (Calculations, Dependencies) {
                 let left = l.to_string();
                 let right = r.to_string();
 
-                dep.insert(
-                    target.to_string(),
-                    HashSet::from([left.clone(), right.clone()]),
-                );
-                calc.insert(target.to_string(), Box::new(Between { left, right }));
+                (
+                    HashMap::from([
+                        (target.to_string(), Rational::from(-2)),
+                        (left.to_string(), Rational::one()),
+                        (right.to_string(), Rational::one()),
+                    ]),
+                    Point::zero(),
+                )
             } else {
                 let (offset, rest) = rest.split_once(' ').expect("offset malformed");
                 let (x, y) = offset.split_once(',').expect("offset coords malformed");
                 let (_from, source) = rest.split_once(' ').expect("source malformed");
 
-                calc.insert(
-                    target.to_string(),
-                    Box::new(Offset {
-                        offset: (x.parse().unwrap(), y.parse().unwrap()),
-                        origin: source.to_string(),
-                    }),
-                );
-                dep.insert(target.to_string(), HashSet::from([source.to_string()]));
+                (
+                    HashMap::from([
+                        (target.to_string(), Rational::one()),
+                        (source.to_string(), -Rational::one()),
+                    ]),
+                    Point {
+                        x: Rational::from(x.parse::<i32>().unwrap()),
+                        y: Rational::from(y.parse::<i32>().unwrap()),
+                    },
+                )
             }
-
-            (calc, dep)
-        },
-    )
+        })
+        .collect()
 }
 
-fn interesting_nodes(dependencies: &Dependencies, target: String) -> HashSet<String> {
-    let mut searchfront = VecDeque::from([target]);
-    let mut interesting = HashSet::new();
+fn to_row_echelon(matrix: &mut Calculations) {
+    let mut all_columns = Vec::<String>::from_iter(matrix.iter().fold(
+        HashSet::<String>::new(),
+        |acc, (row, _)| {
+            let row_keys = HashSet::<String>::from_iter(row.keys().cloned());
 
-    while let Some(node) = searchfront.pop_front() {
-        interesting.insert(node.clone());
+            acc.union(&row_keys).cloned().collect()
+        },
+    ));
 
-        searchfront.extend(
-            dependencies
-                .get(&node)
-                .unwrap_or(&HashSet::new())
-                .iter()
-                .cloned(),
-        );
+    all_columns.sort();
+
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let height = matrix.len();
+    let width = all_columns.len();
+    while row < height && col < width {
+        // Pivot row is the row with the largest-absolute value in this column
+        let column_header = &all_columns[col];
+
+        let pivot = matrix
+            .iter()
+            .enumerate()
+            .filter(|&(r, _)| r >= row)
+            .max_by_key(|&(_, (values, _))| {
+                (*values.get(column_header).unwrap_or(&Rational::zero())).abs()
+            })
+            .unwrap()
+            .0;
+
+        if *matrix[pivot]
+            .0
+            .get(column_header)
+            .unwrap_or(&Rational::zero())
+            == Rational::zero()
+        {
+            col += 1;
+        } else {
+            let tmp = matrix[row].clone();
+            matrix[row] = matrix[pivot].clone();
+            matrix[pivot] = tmp;
+
+            let pivot_row = matrix[row].clone();
+
+            let denominator = *matrix[row].0.get(column_header).expect("Column unset");
+
+            for update_row in matrix[row + 1..].iter_mut() {
+                let factor =
+                    update_row.0.get(column_header).unwrap_or(&Rational::zero()) / denominator;
+
+                update_row.0.insert(column_header.clone(), Rational::zero());
+                for later_header in all_columns[col + 1..].iter() {
+                    let subtractand =
+                        pivot_row.0.get(later_header).unwrap_or(&Rational::zero()) * factor;
+                    update_row
+                        .0
+                        .entry(later_header.clone())
+                        .and_modify(|entry| *entry -= subtractand)
+                        .or_insert(-subtractand);
+
+                    // And the scalar column
+                }
+                let scalar_subtractand = pivot_row.1 * factor;
+                update_row.1 = update_row.1 - scalar_subtractand;
+            }
+
+            row += 1;
+            col += 1;
+        }
     }
+}
 
-    println!("{:?}", interesting);
-    interesting
+fn back_solve(matrix: &Calculations) -> HashMap<String, Point> {
+    matrix.iter().rev().fold(HashMap::new(), |mut known, row| {
+        let unknown = row
+            .0
+            .iter()
+            .filter(|&(header, value)| *value != Rational::zero() && !known.contains_key(header))
+            .collect::<Vec<_>>();
+
+        if unknown.len() == 1 {
+            let known_sum = row.1
+                - row.0.iter().fold(Point::zero(), |sum, (header, value)| {
+                    sum + *known.get(header).unwrap_or(&Point::zero()) * *value
+                });
+            let factor = row.0.get(unknown[0].0).unwrap();
+
+            known.insert(unknown[0].0.clone(), known_sum * factor.inverse());
+        }
+        known
+    })
 }
