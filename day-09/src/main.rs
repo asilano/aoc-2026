@@ -1,4 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    thread::sleep,
+    time::Duration,
+};
 
 use input_curler::input_for;
 
@@ -50,7 +54,13 @@ fn main() {
     solve_board(&mut sample_board);
     let cost = cost_board(&sample_board);
     println!("Sample one: {}", cost);
-    sample_board = form_single_loop(&sample_board).expect("Couldn't solve single loop");
+    let (left, top, direction) = find_starting_cell(&sample_board);
+    let blank_count = sample_board
+        .iter()
+        .filter(|(_, cell)| cell.cell_type == Blank)
+        .count();
+    sample_board = form_single_loop(&sample_board, left, top, direction, blank_count)
+        .expect("Couldn't solve single loop");
     let cost = cost_board(&sample_board);
     println!("Sample two: {}", cost);
 
@@ -58,7 +68,14 @@ fn main() {
     solve_board(&mut board);
     let cost = cost_board(&board);
     println!("Answer one: {}", cost);
-    board = form_single_loop(&board).expect("Couldn't solve single loop");
+    display_board(&board);
+    let (left, top, direction) = find_starting_cell(&board);
+    let blank_count = board
+        .iter()
+        .filter(|(_, cell)| cell.cell_type == Blank)
+        .count();
+    board = form_single_loop(&board, left, top, direction, blank_count)
+        .expect("Couldn't solve single loop");
     let cost = cost_board(&board);
     println!("Answer two: {}", cost);
 }
@@ -234,60 +251,96 @@ fn cost_board(board: &Board) -> u64 {
         .sum()
 }
 
-fn form_single_loop(board: &Board) -> Option<Board> {
-    // Recursively guess a blank cell then solve
-    let blank_count = board
-        .iter()
-        .filter(|(_, cell)| cell.cell_type == Blank)
-        .count();
-    if blank_count == 0 {
-        // The board's full. If we've been keeping track so far, the last cell can't complete two loops, so we must
-        // be done!
-        return Some(board.clone());
-    }
+#[derive(Clone, Copy)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
 
-    let blank_cell = board
+fn find_starting_cell(board: &Board) -> (usize, usize, Direction) {
+    let mut test_cell = board
         .iter()
-        .find(|(_, cell)| cell.cell_type == Blank)
+        .find(|(_, cell)| cell.cell_type != Blank && cell.cell_type != Obstacle)
         .unwrap()
         .1;
-    let cell_type_choices = valid_choices(board, blank_cell.left, blank_cell.top);
 
-    // if blank_count == 1 && cell_type_choices.len() == 1 {
-    //     // Last cell, only one way to fill it. If we've been keeping track so far, the last cell can't complete two
-    //     // loops, so we must be done!
-    //     let mut tentative_board = board.clone();
-    //     let guessed_cell = Cell {
-    //         left: blank_cell.left,
-    //         top: blank_cell.top,
-    //         cell_type: cell_type_choices[0],
-    //     };
-    //     tentative_board.insert((blank_cell.left, blank_cell.top), guessed_cell);
+    // Pick an entry direction for the cell in test
+    let mut entry_direction = match test_cell.cell_type {
+        Vertical | UpRight | LeftUp => Up,
+        RightDown | DownLeft => Down,
+        Horizontal => Left,
+        _ => panic!(),
+    };
 
-    //     return Some(tentative_board);
-    // } else if blank_count == 1 {
-    //     // Last cell, but multiple ways to fill it - so we can't close every open end. Fail.
-    //     return None;
-    // }
+    while test_cell.cell_type != Blank {
+        let (left, top, next_direction) = step_cell(
+            test_cell.left,
+            test_cell.top,
+            entry_direction,
+            test_cell.cell_type,
+        );
+
+        test_cell = board.get(&(left, top)).unwrap();
+        entry_direction = next_direction;
+    }
+
+    (test_cell.left, test_cell.top, entry_direction)
+}
+
+fn form_single_loop(
+    board: &Board,
+    mut blank_left: usize,
+    mut blank_top: usize,
+    mut entry_direction: Direction,
+    blank_count: usize,
+) -> Option<Board> {
+    // clearscreen::clear();
+    // println!("{}", blank_count);
+
+    let mut working_cell = board.get(&(blank_left, blank_top)).unwrap();
+    while working_cell.cell_type != Blank {
+        (blank_left, blank_top, entry_direction) = step_cell(
+            blank_left,
+            blank_top,
+            entry_direction,
+            working_cell.cell_type,
+        );
+        working_cell = board.get(&(blank_left, blank_top)).unwrap();
+    }
+
+    // Recursively guess a blank cell at the end of a section
+    let cell_type_choices = valid_choices(board, blank_left, blank_top);
 
     for cell_type in cell_type_choices {
         let mut tentative_board = board.clone();
         let guessed_cell = Cell {
-            left: blank_cell.left,
-            top: blank_cell.top,
+            left: blank_left,
+            top: blank_top,
             cell_type,
         };
-        tentative_board.insert((blank_cell.left, blank_cell.top), guessed_cell);
+        tentative_board.insert((blank_left, blank_top), guessed_cell);
 
-        let added_cells = solve_board(&mut tentative_board);
+        // display_board(&tentative_board);
 
-        // Check whether the new cells form a complete loop
-        if !added_cells
-            .iter()
-            .chain([guessed_cell].iter())
-            .any(|cell| cell_in_loop(&tentative_board, cell))
-        {
-            let solved = form_single_loop(&tentative_board);
+        let (next_left, next_top, next_entry) =
+            step_cell(blank_left, blank_top, entry_direction, cell_type);
+
+        // Check whether the new cell forms a complete loop - is the next cell already filled?
+        let next_cell = board.get(&(next_left, next_top)).unwrap();
+        if next_cell.cell_type != Blank && blank_count == 1 {
+            // Closed two sections, this was the last blank to fill - solved
+            return Some(tentative_board);
+        } else if !cell_in_loop(&tentative_board, blank_left, blank_top, cell_type) {
+            // Stepped into another blank cell - recurse
+            let solved = form_single_loop(
+                &tentative_board,
+                next_left,
+                next_top,
+                next_entry,
+                blank_count - 1,
+            );
             if solved.is_some() {
                 return solved;
             }
@@ -360,21 +413,22 @@ fn valid_choices(board: &Board, left: usize, top: usize) -> Vec<CellType> {
     cell_types.into_iter().collect()
 }
 
-enum Direction {
-    Up,
-    Down,
-    Left,
-    Right,
+fn step_cell(
+    left: usize,
+    top: usize,
+    entry_direction: Direction,
+    cell_type: CellType,
+) -> (usize, usize, Direction) {
+    match (entry_direction, cell_type) {
+        (Down, Vertical) | (Right, UpRight) | (Left, LeftUp) => (left, top - 1, Down),
+        (Up, Vertical) | (Right, RightDown) | (Left, DownLeft) => (left, top + 1, Up),
+        (Up, UpRight) | (Down, RightDown) | (Left, Horizontal) => (left + 1, top, Left),
+        (Up, LeftUp) | (Down, DownLeft) | (Right, Horizontal) => (left - 1, top, Right),
+        _ => panic!(),
+    }
 }
 
-fn cell_in_loop(
-    board: &Board,
-    Cell {
-        left,
-        top,
-        cell_type,
-    }: &Cell,
-) -> bool {
+fn cell_in_loop(board: &Board, left: usize, top: usize, cell_type: CellType) -> bool {
     // Pick an entry direction for the cell in test
     let mut entry_direction = match cell_type {
         Vertical | UpRight | LeftUp => Up,
@@ -382,9 +436,9 @@ fn cell_in_loop(
         Horizontal => Left,
         _ => panic!(),
     };
-    let mut next_left = *left;
-    let mut next_top = *top;
-    let mut next_cell_type = *cell_type;
+    let mut next_left = left;
+    let mut next_top = top;
+    let mut next_cell_type = cell_type;
     let mut visited_count = 0usize;
     let trace_spaces = board
         .iter()
@@ -414,7 +468,7 @@ fn cell_in_loop(
         };
         visited_count += 1;
 
-        if next_left == *left && next_top == *top {
+        if next_left == left && next_top == top {
             return visited_count != trace_spaces;
         }
 
@@ -426,4 +480,32 @@ fn cell_in_loop(
             return false;
         }
     }
+}
+
+fn display_board(board: &Board) {
+    clearscreen::clear();
+    let mut row = 0;
+
+    while board.contains_key(&(0, row)) {
+        let mut col = 0;
+        while let Some(cell) = board.get(&(col, row)) {
+            let character = match cell.cell_type {
+                Blank => '.',
+                Obstacle => '#',
+                Horizontal => '─',
+                Vertical => '│',
+                UpRight => '└',
+                RightDown => '┌',
+                DownLeft => '┐',
+                LeftUp => '┘',
+            };
+            print!("{}", character);
+
+            col += 1;
+        }
+        println!();
+        row += 1;
+    }
+
+    // sleep(Duration::from_millis(500));
 }
