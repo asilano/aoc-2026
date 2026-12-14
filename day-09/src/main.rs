@@ -28,56 +28,84 @@ enum Possibility {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Cell {
     left: usize,
     top: usize,
     cell_type: CellType,
+    strand_id: usize,
 }
 
 type Board = HashMap<(usize, usize), Cell>;
+// Walls between cells, keyed by the cell left/above the wall, and whether or not the wall is horizontal
+type Walls = HashMap<(usize, usize, bool), Possibility>;
 
-const SAMPLE: &str = "..........
-.|.F..|...
-..|....-..
-...L.F-..J
-L...#...-.
-.....-...|
-..7#L..|..
-|.........
-..||..-.-.
-..........";
+// const SAMPLE: &str = "..........
+// .|.F..|...
+// ..|....-..
+// ...L.F-..J
+// L...#...-.
+// .....-...|
+// ..7#L..|..
+// |.........
+// ..||..-.-.
+// ..........";
+
+const SAMPLE: &str = "F..#..
+......
+F...F.
+L..7..
+......
+...#..";
 
 fn main() {
     let data = input_for(9).unwrap();
 
-    let mut sample_board = parse_board(SAMPLE);
-    solve_board(&mut sample_board);
-    let cost = cost_board(&sample_board);
-    println!("Sample one: {}", cost);
-    let (left, top, direction) = find_starting_cell(&sample_board);
-    let blank_count = sample_board
-        .iter()
-        .filter(|(_, cell)| cell.cell_type == Blank)
-        .count();
-    sample_board = form_single_loop(&sample_board, left, top, direction, blank_count)
-        .expect("Couldn't solve single loop");
-    let cost = cost_board(&sample_board);
-    println!("Sample two: {}", cost);
+    println!("Sample:");
+    repair_traces(SAMPLE);
 
-    let mut board = parse_board(&data);
-    solve_board(&mut board);
+    println!("Answer:");
+    repair_traces(&data);
+}
+
+fn repair_traces(input: &str) {
+    let mut board = parse_board(input);
+    let mut walls = build_walls(&board);
+
+    solve_board(&mut board, &mut walls);
+
+    colour_board(&mut board);
     let cost = cost_board(&board);
-    println!("Answer one: {}", cost);
-    display_board(&board);
-    let (left, top, direction) = find_starting_cell(&board);
-    let blank_count = board
-        .iter()
-        .filter(|(_, cell)| cell.cell_type == Blank)
-        .count();
-    board = form_single_loop(&board, left, top, direction, blank_count)
-        .expect("Couldn't solve single loop");
+    // display_board(&board);
+    println!("Part one: {}", cost);
+
+    let mut work_done = true;
+    while work_done {
+        walls = build_walls(&board);
+        prevent_small_loops(&board, &mut walls);
+
+        let added_cells = solve_board(&mut board, &mut walls);
+        work_done = !added_cells.is_empty();
+    }
+
+    if board.values().any(|c| c.cell_type == Blank) {
+        let (left, top, direction) = find_starting_cell(&board);
+        let blank_count = board
+            .iter()
+            .filter(|(_, cell)| cell.cell_type == Blank)
+            .count();
+        board = form_single_loop(&board, left, top, direction, blank_count)
+            .expect("Couldn't solve single loop");
+    }
     let cost = cost_board(&board);
-    println!("Answer two: {}", cost);
+    println!("Part two: {}", cost);
 }
 
 fn parse_board(input: &str) -> Board {
@@ -102,6 +130,7 @@ fn parse_board(input: &str) -> Board {
                     left,
                     top,
                     cell_type,
+                    strand_id: 0,
                 },
             );
         }
@@ -110,7 +139,7 @@ fn parse_board(input: &str) -> Board {
     board
 }
 
-fn solve_board(board: &mut Board) -> Vec<Cell> {
+fn solve_board(board: &mut Board, walls: &mut Walls) -> Vec<Cell> {
     let mut work_done = true;
     let mut added_cells = Vec::<Cell>::new();
 
@@ -124,6 +153,7 @@ fn solve_board(board: &mut Board) -> Vec<Cell> {
                      left,
                      top,
                      cell_type,
+                     strand_id,
                  }| {
                     if cell_type != Blank {
                         None
@@ -131,39 +161,15 @@ fn solve_board(board: &mut Board) -> Vec<Cell> {
                         let left_edge = if left == 0 {
                             Cannot
                         } else {
-                            let left_cell = board.get(&(left - 1, top)).expect("Can't move left");
-                            match left_cell.cell_type {
-                                Obstacle | Vertical | DownLeft | LeftUp => Cannot,
-                                Horizontal | UpRight | RightDown => Must,
-                                Blank => May,
-                            }
+                            *walls.get(&(left - 1, top, false)).unwrap()
                         };
-                        let right_edge = match board.get(&(left + 1, top)) {
-                            None => Cannot,
-                            Some(right_cell) => match right_cell.cell_type {
-                                Obstacle | Vertical | UpRight | RightDown => Cannot,
-                                Horizontal | DownLeft | LeftUp => Must,
-                                Blank => May,
-                            },
-                        };
+                        let right_edge = *walls.get(&(left, top, false)).unwrap();
                         let up_edge = if top == 0 {
                             Cannot
                         } else {
-                            let up_cell = board.get(&(left, top - 1)).expect("Can't move up");
-                            match up_cell.cell_type {
-                                Obstacle | Horizontal | UpRight | LeftUp => Cannot,
-                                Vertical | DownLeft | RightDown => Must,
-                                Blank => May,
-                            }
+                            *walls.get(&(left, top - 1, true)).unwrap()
                         };
-                        let down_edge = match board.get(&(left, top + 1)) {
-                            None => Cannot,
-                            Some(down_cell) => match down_cell.cell_type {
-                                Obstacle | Horizontal | DownLeft | RightDown => Cannot,
-                                Vertical | UpRight | LeftUp => Must,
-                                Blank => May,
-                            },
-                        };
+                        let down_edge = *walls.get(&(left, top, true)).unwrap();
 
                         if [left_edge, right_edge, up_edge, down_edge]
                             .iter()
@@ -185,6 +191,7 @@ fn solve_board(board: &mut Board) -> Vec<Cell> {
                                 left,
                                 top,
                                 cell_type: new_type,
+                                strand_id,
                             })
                         } else if [left_edge, right_edge, up_edge, down_edge]
                             .iter()
@@ -206,6 +213,7 @@ fn solve_board(board: &mut Board) -> Vec<Cell> {
                                 left,
                                 top,
                                 cell_type: new_type,
+                                strand_id,
                             })
                         } else {
                             None
@@ -220,6 +228,48 @@ fn solve_board(board: &mut Board) -> Vec<Cell> {
             for cell in new_cells {
                 board.insert((cell.left, cell.top), cell);
                 added_cells.push(cell);
+
+                // Update walls
+                if cell.left != 0 {
+                    match cell.cell_type {
+                        Vertical | UpRight | RightDown => {
+                            walls.insert((cell.left - 1, cell.top, false), Cannot);
+                        }
+                        Horizontal | DownLeft | LeftUp => {
+                            walls.insert((cell.left - 1, cell.top, false), Must);
+                        }
+                        Blank | Obstacle => panic!(),
+                    };
+                }
+                match cell.cell_type {
+                    Vertical | LeftUp | DownLeft => {
+                        walls.insert((cell.left, cell.top, false), Cannot);
+                    }
+                    Horizontal | RightDown | UpRight => {
+                        walls.insert((cell.left, cell.top, false), Must);
+                    }
+                    Blank | Obstacle => panic!(),
+                };
+                if cell.top != 0 {
+                    match cell.cell_type {
+                        Horizontal | DownLeft | RightDown => {
+                            walls.insert((cell.left, cell.top - 1, true), Cannot);
+                        }
+                        Vertical | LeftUp | UpRight => {
+                            walls.insert((cell.left, cell.top - 1, true), Must);
+                        }
+                        Blank | Obstacle => panic!(),
+                    };
+                }
+                match cell.cell_type {
+                    Horizontal | LeftUp | UpRight => {
+                        walls.insert((cell.left, cell.top, true), Cannot);
+                    }
+                    Vertical | DownLeft | RightDown => {
+                        walls.insert((cell.left, cell.top, true), Must);
+                    }
+                    Blank | Obstacle => panic!(),
+                };
             }
         }
     }
@@ -235,6 +285,7 @@ fn cost_board(board: &Board) -> u64 {
                  left,
                  top,
                  cell_type,
+                 strand_id: _,
              }| {
                 let base = match cell_type {
                     Vertical => 2,
@@ -251,12 +302,189 @@ fn cost_board(board: &Board) -> u64 {
         .sum()
 }
 
-#[derive(Clone, Copy)]
-enum Direction {
-    Up,
-    Down,
-    Left,
-    Right,
+fn build_walls(board: &Board) -> Walls {
+    board
+        .values()
+        .flat_map(|cell| {
+            let right_wall = if let Some(right) = board.get(&(cell.left + 1, cell.top)) {
+                if cell.cell_type != Blank && right.cell_type != Blank {
+                    // Both sides of this wall are complete anyway
+                    Cannot
+                } else if cell.cell_type == Obstacle || right.cell_type == Obstacle {
+                    Cannot
+                } else {
+                    match (cell.cell_type, right.cell_type) {
+                        (Vertical, _)
+                        | (LeftUp, _)
+                        | (DownLeft, _)
+                        | (_, Vertical)
+                        | (_, UpRight)
+                        | (_, RightDown) => Cannot,
+                        (Horizontal, _)
+                        | (UpRight, _)
+                        | (RightDown, _)
+                        | (_, Horizontal)
+                        | (_, LeftUp)
+                        | (_, DownLeft) => Must,
+                        (Blank, Blank) => May,
+                        (a, b) => panic!("{:?} {:?}", a, b),
+                    }
+                }
+            } else {
+                Cannot
+            };
+            let down_wall = if let Some(down) = board.get(&(cell.left, cell.top + 1)) {
+                if cell.cell_type != Blank && down.cell_type != Blank {
+                    // Both sides of this wall are complete anyway
+                    Cannot
+                } else if cell.cell_type == Obstacle || down.cell_type == Obstacle {
+                    Cannot
+                } else {
+                    match (cell.cell_type, down.cell_type) {
+                        (Horizontal, _)
+                        | (LeftUp, _)
+                        | (UpRight, _)
+                        | (_, Horizontal)
+                        | (_, RightDown)
+                        | (_, DownLeft) => Cannot,
+                        (Vertical, _)
+                        | (RightDown, _)
+                        | (DownLeft, _)
+                        | (_, Vertical)
+                        | (_, LeftUp)
+                        | (_, UpRight) => Must,
+                        (Blank, Blank) => May,
+                        (a, b) => panic!("{:?} {:?}", a, b),
+                    }
+                }
+            } else {
+                Cannot
+            };
+
+            [
+                ((cell.left, cell.top, false), right_wall),
+                ((cell.left, cell.top, true), down_wall),
+            ]
+        })
+        .collect()
+}
+
+fn colour_board(board: &mut Board) {
+    let filled_cells = board
+        .iter()
+        .filter(|&(loc, cell)| cell.cell_type != Blank && cell.cell_type != Obstacle)
+        .map(|(k, v)| (k.0, k.1, v.cell_type))
+        .collect::<Vec<_>>();
+
+    let mut last_colour = 0;
+    for (left, top, cell_type) in filled_cells {
+        let entry_direction = match cell_type {
+            Vertical | UpRight | LeftUp => Up,
+            RightDown | DownLeft => Down,
+            Horizontal => Left,
+            _ => panic!(),
+        };
+        let used_colour = colour_strand(board, left, top, entry_direction, last_colour);
+
+        // And colour the other direction...
+        let entry_direction = match cell_type {
+            Vertical => Down,
+            UpRight | RightDown | Horizontal => Right,
+            LeftUp | DownLeft => Left,
+            _ => panic!(),
+        };
+        let (mut next_left, mut next_top, mut next_direction) =
+            step_cell(left, top, entry_direction, cell_type);
+        while let Some(cell) = board.get_mut(&(next_left, next_top))
+            && cell.cell_type != Blank
+        {
+            cell.strand_id = used_colour;
+            (next_left, next_top, next_direction) =
+                step_cell(next_left, next_top, next_direction, cell.cell_type);
+        }
+
+        last_colour = last_colour.max(used_colour);
+    }
+}
+
+fn colour_strand(
+    board: &mut Board,
+    left: usize,
+    top: usize,
+    entry_direction: Direction,
+    last_colour: usize,
+) -> usize {
+    let cell = board.get(&(left, top)).unwrap();
+
+    if cell.cell_type == Blank {
+        // Don't colour this cell; colour the stack with the next colour
+        return last_colour + 1;
+    }
+
+    if cell.strand_id != 0 {
+        // Found a coloured cell in this strand; colour the stack the same colour
+        return cell.strand_id;
+    }
+
+    let (next_left, next_top, next_direction) =
+        step_cell(left, top, entry_direction, cell.cell_type);
+    let used_colour = colour_strand(board, next_left, next_top, next_direction, last_colour);
+    board
+        .entry((left, top))
+        .and_modify(|cell| cell.strand_id = used_colour);
+
+    used_colour
+}
+
+fn prevent_small_loops(board: &Board, walls: &mut Walls) {
+    for cell in board.values().filter(|c| c.cell_type == Blank) {
+        let maybe_forced_cell_and_entry = if cell.left != 0
+            && *walls.get(&(cell.left - 1, cell.top, false)).unwrap() == Must
+        {
+            Some((cell.left - 1, cell.top, Right))
+        } else if cell.top != 0 && *walls.get(&(cell.left, cell.top - 1, true)).unwrap() == Must {
+            Some((cell.left, cell.top - 1, Down))
+        } else if *walls.get(&(cell.left, cell.top, false)).unwrap() == Must {
+            Some((cell.left + 1, cell.top, Left))
+        } else if *walls.get(&(cell.left, cell.top, true)).unwrap() == Must {
+            Some((cell.left, cell.top + 1, Up))
+        } else {
+            None
+        };
+
+        if let Some((left, top, entry)) = maybe_forced_cell_and_entry {
+            let cell_type = board.get(&(left, top)).unwrap().cell_type;
+            let mut other_end = step_cell(left, top, entry, cell_type);
+
+            while board.get(&(other_end.0, other_end.1)).unwrap().cell_type != Blank {
+                let cell_type = board.get(&(other_end.0, other_end.1)).unwrap().cell_type;
+                other_end = step_cell(other_end.0, other_end.1, other_end.2, cell_type);
+            }
+
+            // Check if other end is a May-wall away from us
+            if other_end.0 == cell.left
+                && other_end.1 + 1 == cell.top
+                && *walls.get(&(cell.left, cell.top - 1, true)).unwrap() == May
+            {
+                walls.insert((cell.left, cell.top - 1, true), Cannot);
+            } else if other_end.0 == cell.left
+                && other_end.1 == cell.top + 1
+                && *walls.get(&(cell.left, cell.top, true)).unwrap() == May
+            {
+                walls.insert((cell.left, cell.top, true), Cannot);
+            } else if other_end.0 + 1 == cell.left
+                && other_end.1 == cell.top
+                && *walls.get(&(cell.left - 1, cell.top, false)).unwrap() == May
+            {
+                walls.insert((cell.left - 1, cell.top, false), Cannot);
+            } else if other_end.0 == cell.left + 1
+                && other_end.1 == cell.top
+                && *walls.get(&(cell.left, cell.top, false)).unwrap() == May
+            {
+                walls.insert((cell.left, cell.top, false), Cannot);
+            }
+        }
+    }
 }
 
 fn find_starting_cell(board: &Board) -> (usize, usize, Direction) {
@@ -318,6 +546,7 @@ fn form_single_loop(
         let guessed_cell = Cell {
             left: blank_left,
             top: blank_top,
+            strand_id: 0,
             cell_type,
         };
         tentative_board.insert((blank_left, blank_top), guessed_cell);
@@ -449,6 +678,7 @@ fn cell_in_loop(board: &Board, left: usize, top: usize, cell_type: CellType) -> 
                     cell_type: ct,
                     left: _,
                     top: _,
+                    strand_id: _,
                 },
             )| *ct != Obstacle,
         )
@@ -483,7 +713,7 @@ fn cell_in_loop(board: &Board, left: usize, top: usize, cell_type: CellType) -> 
 }
 
 fn display_board(board: &Board) {
-    clearscreen::clear();
+    // clearscreen::clear();
     let mut row = 0;
 
     while board.contains_key(&(0, row)) {
@@ -499,13 +729,30 @@ fn display_board(board: &Board) {
                 DownLeft => '┐',
                 LeftUp => '┘',
             };
-            print!("{}", character);
+            let colour = match cell.strand_id {
+                1 => "31",
+                2 => "32",
+                3 => "33",
+                4 => "34",
+                5 => "35",
+                6 => "36",
+                7 => "91",
+                8 => "92",
+                9 => "93",
+                10 => "94",
+                11 => "95",
+                12 => "96",
+                13 => "97",
+                _ => "0",
+            };
+            print!("\x1b[{}m{}", colour, character);
 
             col += 1;
         }
-        println!();
+        println!("\x1b[0m");
         row += 1;
     }
 
+    println!();
     // sleep(Duration::from_millis(500));
 }
