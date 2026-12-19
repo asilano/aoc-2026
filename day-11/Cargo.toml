@@ -1,0 +1,8 @@
+[package]
+name = "day-11"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+input_curler = { version = "0.1.0", path = "../input_curler" }
+regex = "1.13.2"
